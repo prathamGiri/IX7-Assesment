@@ -29,6 +29,12 @@ class Action:
     qty: int
     price: float
 
+class QueueFullError(Exception):
+    """Too many actions waiting. The producer should slow down."""
+
+class ExecutorClosedError(Exception):
+    """The executor is shut down, or was shut down before this action was sent."""
+
 class OrderExecutor:
     def __init__(self, exchange, max_actions=10, period=1.0, max_queue=1000):
         self._exchange = exchange
@@ -74,3 +80,21 @@ class OrderExecutor:
         future = self._submit(action)
         order["cancelled"] = True
         await asyncio.shield(future)
+
+    def _submit(self, action):
+        if self._closed:
+            raise ExecutorClosedError("executor is shut down")
+        future = asyncio.get_running_loop().create_future()
+        try:
+            self._queue.put_nowait((action, future))
+        except asyncio.QueueFull:
+            raise QueueFullError(f"{self._queue.maxsize} actions already waiting") from None
+        return future
+
+    def _get_open_order(self, order_id):
+        order = self._orders.get(order_id)
+        if order is None:
+            raise ValueError(f"unknown order {order_id}")
+        if order["cancelled"]:
+            raise ValueError(f"order {order_id} is already cancelled")
+        return order
