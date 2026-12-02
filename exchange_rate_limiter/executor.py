@@ -47,6 +47,16 @@ class OrderExecutor:
         self._dispatcher = None
         self._in_flight = set() 
         self._closed = False
+        
+    async def __aenter__(self):
+        self.start()
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.shutdown(drain=True)
+
+    def start(self):
+        self._dispatcher = asyncio.create_task(self._dispatch_loop(), name="order-dispatcher")
 
     async def place_order(self, instrument, side, qty, price):
         if side not in ("BUY", "SELL"):
@@ -98,3 +108,45 @@ class OrderExecutor:
         if order["cancelled"]:
             raise ValueError(f"order {order_id} is already cancelled")
         return order
+
+    async def _dispatch_loop(self):
+        while True:
+            action, future = await self._queue.get()
+            try:
+                await self._limiter.acquire()
+                task = asyncio.create_task(self._send(action, future))
+                self._in_flight.add(task)
+                task.add_done_callback(self._in_flight.discard)
+            except asyncio.CancelledError:
+                if not future.done():
+                    future.set_exception(ExecutorClosedError("shut down before dispatch"))
+                raise
+            finally:
+                self._queue.task_done()
+
+    async def _send(self, action, future):
+        try:
+            await self._exchange.send(action)
+            if not future.done():
+                future.set_result(None)
+        except Exception as e:
+            if not future.done():
+                future.set_exception(e)
+        
+    async def shutdown(self, drain=True):
+        """Stop accepting actions. drain=True sends everything already queued first."""
+        self._closed = True
+        if drain:
+            await self._queue.join()
+
+        if self._dispatcher:
+            self._dispatcher.cancel()
+            await asyncio.gather(self._dispatcher, return_exceptions=True)
+        if self._in_flight:
+            await asyncio.gather(*self._in_flight, return_exceptions=True)
+
+        while not self._queue.empty():
+            _, future = self._queue.get_nowait()
+            self._queue.task_done()
+            if not future.done():
+                future.set_exception(ExecutorClosedError("shut down before dispatch"))
