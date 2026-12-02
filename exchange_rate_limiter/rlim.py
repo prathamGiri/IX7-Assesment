@@ -8,7 +8,10 @@ from collections import deque
 
 
 class SlidingWindowRateLimiter:
-    def __init__(self, max_calls, period, clock=time.monotonic, sleep=asyncio.sleep):
+    # perf_counter instead of monotonic: both never go backwards, but on
+    # Windows (Python <= 3.12) time.monotonic only ticks every ~15.6 ms,
+    # while perf_counter has sub-microsecond resolution on Windows and Linux.
+    def __init__(self, max_calls, period, clock=time.perf_counter, sleep=asyncio.sleep):
         if max_calls <= 0 or period <= 0:
             raise ValueError("max_calls and period must be positive")
 
