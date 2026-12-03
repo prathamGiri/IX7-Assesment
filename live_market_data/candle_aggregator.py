@@ -1,8 +1,18 @@
+"""
+1-minute OHLC candles from exchange timestamps, and CSV persistence.
+"""
+
 import asyncio
 import csv
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+log = logging.getLogger("candle_aggregator")
+
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
 
 @dataclass
 class Candle:
